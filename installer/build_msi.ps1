@@ -104,7 +104,7 @@ $($compXml.ToString().TrimEnd())
 try {
     [System.IO.File]::WriteAllText($harvestWxs, $harvestContent, [System.Text.UTF8Encoding]::new($false))
     Write-Host "Building MSI: $outputFull (Version=$Version, Files=$($allFiles.Count))"
-    & $WixExe build -arch x64 -d "MsiVersion=$Version" -d "StageDir=$resolvedStage" -o $outputFull $resolvedTemplate $harvestWxs
+    & $WixExe build -arch x64 -ext WixToolset.Firewall.wixext -d "MsiVersion=$Version" -d "StageDir=$resolvedStage" -o $outputFull $resolvedTemplate $harvestWxs
     if ($LASTEXITCODE -ne 0) {
         throw "wix build failed with exit code $LASTEXITCODE"
     }

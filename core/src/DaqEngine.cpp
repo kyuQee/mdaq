@@ -1,6 +1,7 @@
 #include "mdaq/DaqEngine.hpp"
 #include "mdaq/PacketCodec.hpp"
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstring>
@@ -17,14 +18,18 @@ DaqEngine::~DaqEngine() { stop(); }
 bool DaqEngine::start(bool enableLocalControlServer) {
     if (running_.load()) return true;
 
-    registry_.loadFromDisk();
+    if (config_.persistRegistry) {
+        registry_.loadFromDisk();
+    }
     usingKernelBypass_ = false;
     startupWarningMessage_.clear();
+
+    const uint32_t timeoutMs = std::clamp<uint32_t>(config_.socketTimeoutMs, 10, 5000);
 
     if (config_.captureMode == CaptureMode::KernelBypass) {
         std::string bypassError;
         if (rawEthernetSocket_.openForUdpPort(config_.udpListenPort, config_.captureInterface, bypassError)) {
-            rawEthernetSocket_.setReceiveTimeoutMs(100);
+            rawEthernetSocket_.setReceiveTimeoutMs(timeoutMs);
             udpSocket_.openUnbound();
             usingKernelBypass_    = true;
             activeTransportLabel_ = "RAW " + rawEthernetSocket_.boundInterfaceSummary() + ":" +
@@ -43,18 +48,26 @@ bool DaqEngine::start(bool enableLocalControlServer) {
     }
 
     if (!usingKernelBypass_) {
-        if (!udpSocket_.bindToPort(config_.udpListenPort, config_.udpBindAddress)) {
-            activeTransportLabel_ = "UDP :" + std::to_string(config_.udpListenPort) + " (bind failed)";
+        std::string bindErr;
+        const int recvBufBytes = static_cast<int>(std::clamp<uint32_t>(config_.udpRecvBufferKb, 64, 65536)) * 1024;
+        if (!udpSocket_.bindToPort(config_.udpListenPort, config_.udpBindAddress, config_.udpReuseAddress, recvBufBytes, &bindErr)) {
+            activeTransportLabel_  = "UDP " + config_.udpBindAddress + ":" + std::to_string(config_.udpListenPort) + " (bind failed)";
+            startupWarningMessage_ = "Failed to bind " + config_.udpBindAddress + ":" + std::to_string(config_.udpListenPort) + " — " + bindErr;
             return false;
         }
-        udpSocket_.setReceiveTimeoutMs(100);
+        udpSocket_.setReceiveTimeoutMs(timeoutMs);
         activeTransportLabel_ = "UDP " + config_.udpBindAddress + ":" + std::to_string(config_.udpListenPort);
     }
 
     bool controlServerBound = false;
-    if (enableLocalControlServer) {
-        controlServerBound = controlSocket_.bindToPort(config_.controlPort, "127.0.0.1");
-        if (controlServerBound) controlSocket_.setReceiveTimeoutMs(200);
+    if (enableLocalControlServer && config_.enableControlServer) {
+        std::string ctrlErr;
+        controlServerBound = controlSocket_.bindToPort(config_.controlPort, "127.0.0.1", false, 64 * 1024, &ctrlErr);
+        if (controlServerBound) {
+            controlSocket_.setReceiveTimeoutMs(200);
+        } else if (startupWarningMessage_.empty()) {
+            startupWarningMessage_ = "Local control port " + std::to_string(config_.controlPort) + " unavailable: " + ctrlErr;
+        }
     }
 
     running_.store(true);
@@ -62,6 +75,13 @@ bool DaqEngine::start(bool enableLocalControlServer) {
     maintenanceThread_ = std::thread(&DaqEngine::maintenanceLoop, this);
     if (controlServerBound) controlThread_ = std::thread(&DaqEngine::localControlLoop, this);
     return true;
+}
+
+bool DaqEngine::reconfigure(const RuntimeConfig& newConfig, bool enableLocalControlServer) {
+    stop();
+    config_ = newConfig;
+    registry_.updateConfig(newConfig);
+    return start(enableLocalControlServer);
 }
 
 void DaqEngine::stop() {
@@ -72,7 +92,9 @@ void DaqEngine::stop() {
     rawEthernetSocket_.closeSocket();
     udpSocket_.closeSocket();
     controlSocket_.closeSocket();
-    registry_.saveToDisk();
+    if (config_.persistRegistry) {
+        registry_.saveToDisk();
+    }
 }
 
 bool DaqEngine::isRunning() const { return running_.load(); }
@@ -120,7 +142,8 @@ void DaqEngine::ethernetReceiveLoop() {
 
     std::unordered_map<uint32_t, std::pair<uint64_t, int64_t>> arpMacCache;
     std::unordered_map<uint32_t, int64_t>                      lastAutoProbeMsBySlot;
-    const int64_t autoProbeIntervalMs = static_cast<int64_t>(config_.daqTimeoutSeconds) * 1000;
+    const uint32_t probeSec = config_.autoProbeIntervalSec > 0 ? config_.autoProbeIntervalSec : config_.daqTimeoutSeconds;
+    const int64_t  autoProbeIntervalMs = static_cast<int64_t>(probeSec) * 1000;
 
     while (running_.load()) {
         size_t batchCount = 0;
@@ -155,6 +178,7 @@ void DaqEngine::ethernetReceiveLoop() {
             frameBatch.data(), batchCount, &captureRing_, config_.udpListenPort, touchedSlots
         );
 
+        if (!config_.autoProbeEnabled) continue;
         const int64_t nowMs = currentEpochMilliseconds();
         for (uint32_t slotId : touchedSlots) {
             const auto lastProbeEntry = lastAutoProbeMsBySlot.find(slotId);
@@ -175,7 +199,7 @@ void DaqEngine::maintenanceLoop() {
         if (!running_.load()) break;
         registry_.evictTimedOutDaqs();
         registry_.updateRollingRates(1.0);
-        if (++elapsedSeconds % 5 == 0) registry_.syncToDiskIfDirty();
+        if (config_.persistRegistry && ++elapsedSeconds % 5 == 0) registry_.syncToDiskIfDirty();
     }
 }
 

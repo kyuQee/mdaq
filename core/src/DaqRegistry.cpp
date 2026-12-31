@@ -26,6 +26,12 @@ inline uint32_t readLittleEndian32(const uint8_t* bytes) {
 
 DaqRegistry::DaqRegistry(const RuntimeConfig& config) : config_(config) {}
 
+void DaqRegistry::updateConfig(const RuntimeConfig& config) {
+    std::lock_guard<std::mutex> lock(registryMutex_);
+    config_ = config;
+    revision_.fetch_add(1, std::memory_order_release);
+}
+
 uint64_t DaqRegistry::buildIdentityKey(uint32_t ipv4NetworkOrder, uint64_t macPacked) {
     if (macPacked != 0) return (1ULL << 63) | macPacked;
     return static_cast<uint64_t>(ipv4NetworkOrder);

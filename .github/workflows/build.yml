@@ -417,6 +417,8 @@ jobs:
 
           dotnet tool install --tool-path .wix-tool wix --version 4.0.6
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .wix-tool/wix.exe extension add -g WixToolset.Firewall.wixext/4.0.6
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           & pwsh -NoProfile -File installer/build_msi.ps1 `
             -StageDir "stage/mdaq-windows-x64" `

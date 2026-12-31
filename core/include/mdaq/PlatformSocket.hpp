@@ -40,7 +40,13 @@ public:
     UdpSocket(const UdpSocket&) = delete;
     UdpSocket& operator=(const UdpSocket&) = delete;
 
-    bool bindToPort(uint16_t port, const std::string& bindAddress = "0.0.0.0");
+    bool bindToPort(
+        uint16_t           port,
+        const std::string& bindAddress     = "0.0.0.0",
+        bool               reuseAddress    = true,
+        int                recvBufferBytes = 8 * 1024 * 1024,
+        std::string*       outError        = nullptr
+    );
     bool openUnbound();
     bool setReceiveTimeoutMs(uint32_t timeoutMs);
 

@@ -16,6 +16,7 @@
         #define WIN32_LEAN_AND_MEAN
     #endif
     #include <winsock2.h>
+    #include <mswsock.h>
     #include <ws2tcpip.h>
     #include <iphlpapi.h>
     using NativeSocket = SOCKET;
@@ -45,6 +46,21 @@ namespace {
 constexpr size_t kRawFrameSlotBytes   = 2048;
 constexpr size_t kEthernetHeaderBytes = 14;
 constexpr size_t kUdpHeaderBytes      = 8;
+
+std::string formatSocketError(int code) {
+#ifdef _WIN32
+    std::string hint;
+    switch (code) {
+        case WSAEACCES:        hint = " (port excluded by Hyper-V/WinNAT or permission denied)"; break;
+        case WSAEADDRINUSE:    hint = " (port already in use by another process)"; break;
+        case WSAEADDRNOTAVAIL: hint = " (bind address not assigned to any local interface)"; break;
+        default: break;
+    }
+    return "WSA error " + std::to_string(code) + hint;
+#else
+    return std::string(std::strerror(code)) + " (errno " + std::to_string(code) + ")";
+#endif
+}
 
 #ifdef __linux__
 uint16_t readNetwork16(const uint8_t* bytes) {
@@ -170,37 +186,66 @@ bool UdpSocket::openUnbound() {
     closeSocket();
     const NativeSocket createdSocket = ::socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     if (static_cast<intptr_t>(createdSocket) == kInvalidSocketHandle) return false;
+#ifdef _WIN32
+    // Prevent ICMP Port Unreachable from causing subsequent recvfrom() calls to fail with WSAECONNRESET
+    BOOL connReset = FALSE;
+    DWORD bytesReturned = 0;
+    WSAIoctl(createdSocket, SIO_UDP_CONNRESET, &connReset, sizeof(connReset),
+             nullptr, 0, &bytesReturned, nullptr, nullptr);
+#endif
     socketHandle_ = static_cast<intptr_t>(createdSocket);
     return true;
 }
 
-bool UdpSocket::bindToPort(uint16_t port, const std::string& bindAddress) {
-    if (!openUnbound()) return false;
-
+bool UdpSocket::bindToPort(
+    uint16_t           port,
+    const std::string& bindAddress,
+    bool               reuseAddress,
+    int                recvBufferBytes,
+    std::string*       outError
+) {
+    if (!openUnbound()) {
 #ifdef _WIN32
-    BOOL exclusiveAddrFlag = TRUE;
-    setsockopt(static_cast<NativeSocket>(socketHandle_), SOL_SOCKET, SO_EXCLUSIVEADDRUSE,
-               reinterpret_cast<const char*>(&exclusiveAddrFlag), sizeof(exclusiveAddrFlag));
+        if (outError) *outError = "socket() failed: " + formatSocketError(WSAGetLastError());
 #else
-    int reuseAddressFlag = 1;
-    setsockopt(static_cast<NativeSocket>(socketHandle_), SOL_SOCKET, SO_REUSEADDR,
-               reinterpret_cast<const char*>(&reuseAddressFlag), sizeof(reuseAddressFlag));
+        if (outError) *outError = "socket() failed: " + formatSocketError(errno);
 #endif
+        return false;
+    }
 
-    int receiveBufferBytes = 8 * 1024 * 1024;
-    setsockopt(static_cast<NativeSocket>(socketHandle_), SOL_SOCKET, SO_RCVBUF,
-               reinterpret_cast<const char*>(&receiveBufferBytes), sizeof(receiveBufferBytes));
+    if (reuseAddress) {
+#ifdef _WIN32
+        BOOL reuseFlag = TRUE;
+        setsockopt(static_cast<NativeSocket>(socketHandle_), SOL_SOCKET, SO_REUSEADDR,
+                   reinterpret_cast<const char*>(&reuseFlag), sizeof(reuseFlag));
+#else
+        int reuseFlag = 1;
+        setsockopt(static_cast<NativeSocket>(socketHandle_), SOL_SOCKET, SO_REUSEADDR,
+                   reinterpret_cast<const char*>(&reuseFlag), sizeof(reuseFlag));
+#endif
+    }
+
+    if (recvBufferBytes > 0) {
+        setsockopt(static_cast<NativeSocket>(socketHandle_), SOL_SOCKET, SO_RCVBUF,
+                   reinterpret_cast<const char*>(&recvBufferBytes), sizeof(recvBufferBytes));
+    }
 
     sockaddr_in localAddress{};
     localAddress.sin_family = AF_INET;
     localAddress.sin_port   = htons(port);
     if (inet_pton(AF_INET, bindAddress.c_str(), &localAddress.sin_addr) != 1) {
+        if (outError) *outError = "Invalid udp_bind_address: '" + bindAddress + "'";
         closeSocket();
         return false;
     }
 
     if (::bind(static_cast<NativeSocket>(socketHandle_),
                reinterpret_cast<sockaddr*>(&localAddress), sizeof(localAddress)) != 0) {
+#ifdef _WIN32
+        if (outError) *outError = formatSocketError(WSAGetLastError());
+#else
+        if (outError) *outError = formatSocketError(errno);
+#endif
         closeSocket();
         return false;
     }
@@ -312,7 +357,7 @@ bool RawEthernetSocket::openForUdpPort(
         return false;
     }
 
-    int receiveBufferBytes = 16 * 1024 * 1024;
+    int receiveBufferBytes = 16 * 1024 * 1024; //16MB
     setsockopt(rawFd, SOL_SOCKET, SO_RCVBUF, &receiveBufferBytes, sizeof(receiveBufferBytes));
 
     sock_filter udpPortFilter[] = {

@@ -116,7 +116,17 @@ void printHelpMenu() {
         << "  daemon                    Run headless listener & local control server\n"
         << "  version / --version       Show version string\n"
         << "  help / --help             Show this help message\n"
-        << "  deactivate / exit         Leave the (mdaq) shell environment\n";
+        << "  deactivate / exit         Leave the (mdaq) shell environment\n\n"
+        << "Options:\n"
+        << "  --config <path>           Path to mdaq.conf\n"
+        << "  --bind <ip>               Override udp_bind_address\n"
+        << "  --port <port>             Override udp_listen_port\n"
+        << "  --cmd-port <port>         Override daq_command_port\n"
+        << "  --control-port <port>     Override control_port\n"
+        << "  --reuse-addr              Enable SO_REUSEADDR\n"
+        << "  --no-reuse-addr           Disable SO_REUSEADDR\n"
+        << "  --capture-mode <mode>     kernel_bypass or udp_socket\n"
+        << "  --interface <name>        Capture interface (auto, eth0, ...)\n";
 }
 
 int launchActivatedShell(const std::string& selfBinaryPath, const std::string& configPath) {
@@ -335,13 +345,37 @@ int main(int argc, char* argv[]) {
     SetConsoleOutputCP(CP_UTF8);
 #endif
     const std::string selfBinaryPath = resolveSelfExecutablePath(argv[0]);
-    std::string configPath = resolveDefaultConfigPath(selfBinaryPath);
+    std::string configPath = mdaq::ConfigLoader::resolveDefaultConfigPath(selfBinaryPath);
     std::vector<std::string> positionalArgs;
+
+    std::string overrideBind;
+    std::string overrideCaptureMode;
+    std::string overrideInterface;
+    int overridePort        = -1;
+    int overrideCmdPort     = -1;
+    int overrideControlPort = -1;
+    int overrideReuseAddr   = -1;
 
     for (int index = 1; index < argc; ++index) {
         const std::string arg = argv[index];
         if (arg == "--config" && index + 1 < argc) {
             configPath = argv[++index];
+        } else if (arg == "--bind" && index + 1 < argc) {
+            overrideBind = argv[++index];
+        } else if (arg == "--port" && index + 1 < argc) {
+            overridePort = std::stoi(argv[++index]);
+        } else if (arg == "--cmd-port" && index + 1 < argc) {
+            overrideCmdPort = std::stoi(argv[++index]);
+        } else if (arg == "--control-port" && index + 1 < argc) {
+            overrideControlPort = std::stoi(argv[++index]);
+        } else if (arg == "--capture-mode" && index + 1 < argc) {
+            overrideCaptureMode = argv[++index];
+        } else if (arg == "--interface" && index + 1 < argc) {
+            overrideInterface = argv[++index];
+        } else if (arg == "--reuse-addr") {
+            overrideReuseAddr = 1;
+        } else if (arg == "--no-reuse-addr") {
+            overrideReuseAddr = 0;
         } else {
             positionalArgs.push_back(arg);
         }
@@ -361,7 +395,18 @@ int main(int argc, char* argv[]) {
         return 0;
     }
 
-    const mdaq::RuntimeConfig config = mdaq::ConfigLoader::loadOrCreateDefault(configPath);
+    mdaq::RuntimeConfig config = mdaq::ConfigLoader::loadOrCreateDefault(configPath);
+    if (!overrideBind.empty())        config.udpBindAddress = overrideBind;
+    if (overridePort >= 0)            config.udpListenPort  = static_cast<uint16_t>(overridePort);
+    if (overrideCmdPort >= 0)         config.daqCommandPort = static_cast<uint16_t>(overrideCmdPort);
+    if (overrideControlPort >= 0)     config.controlPort    = static_cast<uint16_t>(overrideControlPort);
+    if (overrideReuseAddr >= 0)       config.udpReuseAddress = (overrideReuseAddr == 1);
+    if (!overrideInterface.empty())   config.captureInterface = overrideInterface;
+    if (!overrideCaptureMode.empty()) {
+        config.captureMode = (overrideCaptureMode == "udp_socket")
+            ? mdaq::CaptureMode::KernelUdpSocket
+            : mdaq::CaptureMode::KernelBypass;
+    }
 
     if (command == "daemon") {
         std::signal(SIGINT, handleStopSignal);
@@ -372,7 +417,9 @@ int main(int argc, char* argv[]) {
 
         mdaq::DaqEngine engine(config);
         if (!engine.start(true)) {
-            std::cerr << "Failed to start transport on port " << config.udpListenPort << "\n";
+            std::cerr << (engine.startupWarningMessage().empty()
+                ? ("Failed to start transport on port " + std::to_string(config.udpListenPort))
+                : engine.startupWarningMessage()) << "\n";
             gShutdownDone.store(true);
             return 1;
         }

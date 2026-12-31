@@ -18,6 +18,7 @@ public:
     ~DaqEngine();
 
     bool start(bool enableLocalControlServer = true);
+    bool reconfigure(const RuntimeConfig& newConfig, bool enableLocalControlServer = true);
     void stop();
     bool isRunning() const;
 

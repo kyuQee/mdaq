@@ -18,7 +18,7 @@ qt_add_executable(mdaq_gui
 set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 
 # Flatten qml/ into the module root so Theme and sibling types resolve
-set(MDAQ_QML Theme Txt Panel Btn MaterialIcon Main MatrixTab TelemetryTab CommandCenterTab RawFeedTab OverviewTab)
+set(MDAQ_QML Theme Txt Panel Btn MaterialIcon Main MatrixTab TelemetryTab CommandCenterTab RawFeedTab OverviewTab SettingsTab)
 set(MDAQ_QML_FILES "")
 foreach(name IN LISTS MDAQ_QML)
     set_source_files_properties(qml/${name}.qml PROPERTIES QT_RESOURCE_ALIAS ${name}.qml)

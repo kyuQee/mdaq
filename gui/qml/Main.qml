@@ -16,7 +16,8 @@ ApplicationWindow {
         ["Graph", "chart"],
         ["Commands", "terminal"],
         ["Raw Feed", "stream"],
-        ["Overview", "overview"]
+        ["Overview", "overview"],
+        ["Settings", "settings"]
     ]
 
     onSelectedTabIndexChanged: dashboard.activeTab = selectedTabIndex
@@ -71,13 +72,48 @@ ApplicationWindow {
                 + "   |   Zoom Ctrl +/−"
         }
     }
-    StackLayout {
-        anchors.fill: parent; anchors.margins: 10
-        currentIndex: mainWindow.selectedTabIndex
-        MatrixTab { onChannelCellActivated: function(slotId, channelNumber) { dashboard.selectChannel(slotId, channelNumber); mainWindow.selectedTabIndex = 1 } }
-        TelemetryTab {}
-        CommandCenterTab {}
-        RawFeedTab {}
-        OverviewTab {}
+    ColumnLayout {
+        anchors.fill: parent
+        anchors.margins: 10
+        spacing: 8
+
+        Rectangle {
+            visible: !dashboard.engineRunning
+            Layout.fillWidth: true
+            Layout.preferredHeight: Theme.scaled(44)
+            color: "#3a1215"
+            border.color: Theme.bad
+            border.width: 1
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 12
+                anchors.rightMargin: 8
+                spacing: 10
+                Txt {
+                    Layout.fillWidth: true
+                    mono: true
+                    color: Theme.text
+                    elide: Text.ElideRight
+                    text: dashboard.startupError !== "" ? dashboard.startupError : ("Failed to bind: " + dashboard.transportLabel)
+                }
+                Btn {
+                    glyph: "settings"
+                    text: "Fix in Settings"
+                    onClicked: mainWindow.selectedTabIndex = 5
+                }
+            }
+        }
+
+        StackLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            currentIndex: mainWindow.selectedTabIndex
+            MatrixTab { onChannelCellActivated: function(slotId, channelNumber) { dashboard.selectChannel(slotId, channelNumber); mainWindow.selectedTabIndex = 1 } }
+            TelemetryTab {}
+            CommandCenterTab {}
+            RawFeedTab {}
+            OverviewTab {}
+            SettingsTab {}
+        }
     }
 }

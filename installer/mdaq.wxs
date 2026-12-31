@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:fw="http://wixtoolset.org/schemas/v4/wxs/firewall">
   <Package Name="mdaq"
            Manufacturer="kyuQee"
            Version="$(var.MsiVersion)"
@@ -40,6 +41,12 @@
 
       <Component Id="MdaqGuiExeComponent" Directory="INSTALLFOLDER" Guid="E71B4C09-2D8A-45F3-B6E1-95A0C3D82F44">
         <File Id="MdaqGuiExeFile" Source="$(var.StageDir)\mdaq_gui.exe" KeyPath="yes">
+          <fw:FirewallException Id="MdaqGuiFirewallUdp"
+                                Name="mdaq GUI (UDP)"
+                                Description="Allow inbound UDP DAQ telemetry for mdaq"
+                                Protocol="udp"
+                                Scope="any"
+                                IgnoreFailure="yes" />
           <Shortcut Id="MdaqGuiStartMenu"
                     Directory="AppMenuFolder"
                     Name="mdaq"

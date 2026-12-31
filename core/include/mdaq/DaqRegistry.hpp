@@ -26,6 +26,7 @@ struct SelectedChannelSnapshot {
 class DaqRegistry {
 public:
     explicit DaqRegistry(const RuntimeConfig& config);
+    void updateConfig(const RuntimeConfig& config);
 
     void ingestRawBatch(
         const RawUdpFrame*     frames,

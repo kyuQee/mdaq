@@ -9,17 +9,39 @@
 #include <QPointer>
 #include <QStringList>
 #include <QTimer>
+#include <QVariantMap>
 #include <cstdint>
+#include <string>
 
 class DashboardController : public QObject {
     Q_OBJECT
 
     Q_PROPERTY(DaqListModel* daqModel READ daqModel CONSTANT)
     Q_PROPERTY(PacketFeedModel* packetFeedModel READ packetFeedModel CONSTANT)
-    Q_PROPERTY(int udpListenPort READ udpListenPort CONSTANT)
-    Q_PROPERTY(QString transportLabel READ transportLabel CONSTANT)
-    Q_PROPERTY(bool kernelBypassActive READ kernelBypassActive CONSTANT)
-    Q_PROPERTY(bool engineRunning READ engineRunning NOTIFY telemetryUpdated)
+    Q_PROPERTY(int udpListenPort READ udpListenPort NOTIFY configChanged)
+    Q_PROPERTY(QString transportLabel READ transportLabel NOTIFY configChanged)
+    Q_PROPERTY(bool kernelBypassActive READ kernelBypassActive NOTIFY configChanged)
+    Q_PROPERTY(bool engineRunning READ engineRunning NOTIFY configChanged)
+    Q_PROPERTY(QString startupError READ startupError NOTIFY configChanged)
+    Q_PROPERTY(QString configFilePath READ configFilePath NOTIFY configChanged)
+
+    Q_PROPERTY(QString captureMode READ captureMode NOTIFY configChanged)
+    Q_PROPERTY(QString captureInterface READ captureInterface NOTIFY configChanged)
+    Q_PROPERTY(QString udpBindAddress READ udpBindAddress NOTIFY configChanged)
+    Q_PROPERTY(int daqCommandPort READ daqCommandPort NOTIFY configChanged)
+    Q_PROPERTY(int controlPort READ controlPort NOTIFY configChanged)
+    Q_PROPERTY(bool enableControlServer READ enableControlServer NOTIFY configChanged)
+    Q_PROPERTY(bool udpReuseAddress READ udpReuseAddress NOTIFY configChanged)
+    Q_PROPERTY(int udpRecvBufferKb READ udpRecvBufferKb NOTIFY configChanged)
+    Q_PROPERTY(int socketTimeoutMs READ socketTimeoutMs NOTIFY configChanged)
+    Q_PROPERTY(int daqTimeoutSeconds READ daqTimeoutSeconds NOTIFY configChanged)
+    Q_PROPERTY(bool autoProbeEnabled READ autoProbeEnabled NOTIFY configChanged)
+    Q_PROPERTY(int autoProbeIntervalSec READ autoProbeIntervalSec NOTIFY configChanged)
+    Q_PROPERTY(int defaultChannelCount READ defaultChannelCount NOTIFY configChanged)
+    Q_PROPERTY(bool persistRegistry READ persistRegistry NOTIFY configChanged)
+    Q_PROPERTY(int uiRefreshMs READ uiRefreshMs NOTIFY configChanged)
+    Q_PROPERTY(int graphRefreshMs READ graphRefreshMs NOTIFY configChanged)
+
     Q_PROPERTY(int activeTab READ activeTab WRITE setActiveTab NOTIFY activeTabChanged)
     Q_PROPERTY(int graphWindowSamples READ graphWindowSamples WRITE setGraphWindowSamples NOTIFY graphWindowChanged)
 
@@ -55,7 +77,11 @@ class DashboardController : public QObject {
     Q_PROPERTY(QStringList commandLog READ commandLog NOTIFY commandLogUpdated)
 
 public:
-    explicit DashboardController(const mdaq::RuntimeConfig& config, QObject* parent = nullptr);
+    explicit DashboardController(
+        const mdaq::RuntimeConfig& config,
+        std::string                configPath = "",
+        QObject*                   parent = nullptr
+    );
     ~DashboardController() override;
 
     DaqListModel*    daqModel() { return &daqModel_; }
@@ -64,6 +90,29 @@ public:
     QString          transportLabel() const { return QString::fromStdString(engine_.activeTransportLabel()); }
     bool             kernelBypassActive() const { return engine_.isUsingKernelBypass(); }
     bool             engineRunning() const { return engine_.isRunning(); }
+    QString          startupError() const { return startupError_; }
+    QString          configFilePath() const { return QString::fromStdString(configPath_); }
+
+    QString          captureMode() const {
+        return engine_.config().captureMode == mdaq::CaptureMode::KernelBypass
+            ? QStringLiteral("kernel_bypass") : QStringLiteral("udp_socket");
+    }
+    QString          captureInterface() const { return QString::fromStdString(engine_.config().captureInterface); }
+    QString          udpBindAddress() const { return QString::fromStdString(engine_.config().udpBindAddress); }
+    int              daqCommandPort() const { return engine_.config().daqCommandPort; }
+    int              controlPort() const { return engine_.config().controlPort; }
+    bool             enableControlServer() const { return engine_.config().enableControlServer; }
+    bool             udpReuseAddress() const { return engine_.config().udpReuseAddress; }
+    int              udpRecvBufferKb() const { return static_cast<int>(engine_.config().udpRecvBufferKb); }
+    int              socketTimeoutMs() const { return static_cast<int>(engine_.config().socketTimeoutMs); }
+    int              daqTimeoutSeconds() const { return static_cast<int>(engine_.config().daqTimeoutSeconds); }
+    bool             autoProbeEnabled() const { return engine_.config().autoProbeEnabled; }
+    int              autoProbeIntervalSec() const { return static_cast<int>(engine_.config().autoProbeIntervalSec); }
+    int              defaultChannelCount() const { return static_cast<int>(engine_.config().defaultChannelCount); }
+    bool             persistRegistry() const { return engine_.config().persistRegistry; }
+    int              uiRefreshMs() const { return static_cast<int>(engine_.config().uiRefreshMs); }
+    int              graphRefreshMs() const { return static_cast<int>(engine_.config().graphRefreshMs); }
+
     int              activeTab() const { return activeTab_; }
     int              graphWindowSamples() const { return graphWindowSamples_; }
     void             setActiveTab(int tabIndex);
@@ -101,6 +150,7 @@ public:
 
     QStringList commandLog() const { return commandLog_; }
 
+    Q_INVOKABLE bool applyConfig(const QVariantMap& values);
     Q_INVOKABLE void bindPlots(
         ScientificPlotItem* counterPlot,
         ScientificPlotItem* efficiencyPlot,
@@ -125,6 +175,7 @@ signals:
     void captureStateChanged();
     void activeTabChanged();
     void graphWindowChanged();
+    void configChanged();
 
 private slots:
     void refreshFromEngine();
@@ -133,8 +184,11 @@ private:
     void appendLogLine(const QString& message);
     void pushDataToPlots();
     void updateCaptureRingState();
+    void updateTimerInterval();
 
     mdaq::DaqEngine               engine_;
+    std::string                   configPath_;
+    QString                       startupError_;
     DaqListModel                  daqModel_;
     PacketFeedModel               packetFeedModel_;
     QTimer                        refreshTimer_;

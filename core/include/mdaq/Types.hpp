@@ -136,19 +136,28 @@ struct CapturedPacket {
 
 struct RuntimeConfig {
 #ifdef _WIN32
-    CaptureMode captureMode         = CaptureMode::KernelUdpSocket;
+    CaptureMode captureMode          = CaptureMode::KernelUdpSocket;
 #else
-    CaptureMode captureMode         = CaptureMode::KernelBypass;
+    CaptureMode captureMode          = CaptureMode::KernelBypass;
 #endif
-    std::string captureInterface    = "auto";
-    std::string udpBindAddress      = "0.0.0.0";
-    uint16_t    udpListenPort       = 5000;
-    uint16_t    daqCommandPort      = 5000;
-    uint16_t    controlPort         = 19800;
-    uint32_t    daqTimeoutSeconds   = 15;
-    uint32_t    maxRegistrySlots    = 64;
-    uint32_t    defaultChannelCount = 80;
-    std::string registryFilePath    = "daq_registry.dat";
+    std::string captureInterface     = "auto";
+    std::string udpBindAddress       = "0.0.0.0";
+    uint16_t    udpListenPort        = 5000;
+    uint16_t    daqCommandPort       = 5000;
+    uint16_t    controlPort          = 19800;
+    bool        enableControlServer  = true;
+    bool        udpReuseAddress      = true;
+    uint32_t    udpRecvBufferKb      = 8192;
+    uint32_t    socketTimeoutMs      = 100;
+    uint32_t    daqTimeoutSeconds    = 15;
+    bool        autoProbeEnabled     = true;
+    uint32_t    autoProbeIntervalSec = 15;
+    uint32_t    maxRegistrySlots     = 64;
+    uint32_t    defaultChannelCount  = 80;
+    bool        persistRegistry      = true;
+    std::string registryFilePath     = "daq_registry.dat";
+    uint32_t    uiRefreshMs          = 250;
+    uint32_t    graphRefreshMs       = 66;
 };
 
 struct ChannelSummary {

@@ -1,10 +1,19 @@
 #include "DashboardController.hpp"
+#include "mdaq/ConfigLoader.hpp"
 
 #include <QDateTime>
 #include <QQmlEngine>
+#include <algorithm>
 
-DashboardController::DashboardController(const mdaq::RuntimeConfig& config, QObject* parent)
-    : QObject(parent), engine_(config), packetFeedModel_(&engine_.captureRing()) {
+DashboardController::DashboardController(
+    const mdaq::RuntimeConfig& config,
+    std::string                configPath,
+    QObject*                   parent
+)
+    : QObject(parent),
+      engine_(config),
+      configPath_(std::move(configPath)),
+      packetFeedModel_(&engine_.captureRing()) {
     static bool qmlTypeRegistered = false;
     if (!qmlTypeRegistered) {
         qmlRegisterType<ScientificPlotItem>("mdaq", 1, 0, "ScientificPlot");
@@ -12,6 +21,7 @@ DashboardController::DashboardController(const mdaq::RuntimeConfig& config, QObj
     }
 
     if (engine_.start(true)) {
+        startupError_.clear();
         appendLogLine(QString("Listening via %1 (cmd :%2, control :%3)")
             .arg(QString::fromStdString(engine_.activeTransportLabel()))
             .arg(config.daqCommandPort)
@@ -20,12 +30,15 @@ DashboardController::DashboardController(const mdaq::RuntimeConfig& config, QObj
             appendLogLine(QString("WARNING: %1").arg(QString::fromStdString(engine_.startupWarningMessage())));
         }
     } else {
-        appendLogLine(QString("ERROR: Failed to start transport (%1)")
-            .arg(QString::fromStdString(engine_.activeTransportLabel())));
+        startupError_ = engine_.startupWarningMessage().empty()
+            ? QString("Failed to start transport (%1)").arg(QString::fromStdString(engine_.activeTransportLabel()))
+            : QString::fromStdString(engine_.startupWarningMessage());
+        appendLogLine(QString("ERROR: %1").arg(startupError_));
     }
 
     connect(&refreshTimer_, &QTimer::timeout, this, &DashboardController::refreshFromEngine);
-    refreshTimer_.start(250);
+    updateTimerInterval();
+    refreshTimer_.start();
     refreshFromEngine();
 }
 
@@ -34,8 +47,15 @@ DashboardController::~DashboardController() {
     engine_.stop();
 }
 
+void DashboardController::updateTimerInterval() {
+    const auto& cfg = engine_.config();
+    const int interval = (activeTab_ == 1)
+        ? static_cast<int>(std::clamp<uint32_t>(cfg.graphRefreshMs, 16, 2000))
+        : static_cast<int>(std::clamp<uint32_t>(cfg.uiRefreshMs, 33, 5000));
+    refreshTimer_.setInterval(interval);
+}
+
 void DashboardController::updateCaptureRingState() {
-    // Only copy raw packets into the capture ring when viewing Raw Feed and not paused
     engine_.captureRing().setEnabled(activeTab_ == 3 && !capturePaused_);
 }
 
@@ -44,7 +64,7 @@ void DashboardController::setActiveTab(int tabIndex) {
     activeTab_            = tabIndex;
     lastRegistryRevision_ = UINT64_MAX;
     updateCaptureRingState();
-    refreshTimer_.setInterval(activeTab_ == 1 ? 66 : 250);
+    updateTimerInterval();
     emit activeTabChanged();
     refreshFromEngine();
 }
@@ -65,6 +85,98 @@ void DashboardController::setCapturePaused(bool paused) {
     if (!paused && activeTab_ == 3) {
         packetFeedModel_.syncFromRing();
     }
+}
+
+bool DashboardController::applyConfig(const QVariantMap& values) {
+    mdaq::RuntimeConfig next = engine_.config();
+
+    if (values.contains("captureMode")) {
+        const QString mode = values.value("captureMode").toString().trimmed();
+        next.captureMode = (mode == QStringLiteral("kernel_bypass"))
+            ? mdaq::CaptureMode::KernelBypass
+            : mdaq::CaptureMode::KernelUdpSocket;
+    }
+    if (values.contains("captureInterface")) {
+        const QString iface = values.value("captureInterface").toString().trimmed();
+        if (!iface.isEmpty()) next.captureInterface = iface.toStdString();
+    }
+    if (values.contains("udpBindAddress")) {
+        const QString bind = values.value("udpBindAddress").toString().trimmed();
+        if (!bind.isEmpty()) next.udpBindAddress = bind.toStdString();
+    }
+    if (values.contains("udpListenPort")) {
+        next.udpListenPort = static_cast<uint16_t>(std::clamp(values.value("udpListenPort").toInt(), 1, 65535));
+    }
+    if (values.contains("daqCommandPort")) {
+        next.daqCommandPort = static_cast<uint16_t>(std::clamp(values.value("daqCommandPort").toInt(), 0, 65535));
+    }
+    if (values.contains("controlPort")) {
+        next.controlPort = static_cast<uint16_t>(std::clamp(values.value("controlPort").toInt(), 1, 65535));
+    }
+    if (values.contains("enableControlServer")) {
+        next.enableControlServer = values.value("enableControlServer").toBool();
+    }
+    if (values.contains("udpReuseAddress")) {
+        next.udpReuseAddress = values.value("udpReuseAddress").toBool();
+    }
+    if (values.contains("udpRecvBufferKb")) {
+        next.udpRecvBufferKb = static_cast<uint32_t>(std::clamp(values.value("udpRecvBufferKb").toInt(), 64, 65536));
+    }
+    if (values.contains("socketTimeoutMs")) {
+        next.socketTimeoutMs = static_cast<uint32_t>(std::clamp(values.value("socketTimeoutMs").toInt(), 10, 5000));
+    }
+    if (values.contains("daqTimeoutSeconds")) {
+        next.daqTimeoutSeconds = static_cast<uint32_t>(std::clamp(values.value("daqTimeoutSeconds").toInt(), 1, 3600));
+    }
+    if (values.contains("autoProbeEnabled")) {
+        next.autoProbeEnabled = values.value("autoProbeEnabled").toBool();
+    }
+    if (values.contains("autoProbeIntervalSec")) {
+        next.autoProbeIntervalSec = static_cast<uint32_t>(std::clamp(values.value("autoProbeIntervalSec").toInt(), 1, 3600));
+    }
+    if (values.contains("maxRegistrySlots")) {
+        next.maxRegistrySlots = static_cast<uint32_t>(std::clamp(values.value("maxRegistrySlots").toInt(), 1, 1024));
+    }
+    if (values.contains("defaultChannelCount")) {
+        next.defaultChannelCount = static_cast<uint32_t>(std::clamp(values.value("defaultChannelCount").toInt(), 1, 128));
+    }
+    if (values.contains("persistRegistry")) {
+        next.persistRegistry = values.value("persistRegistry").toBool();
+    }
+    if (values.contains("uiRefreshMs")) {
+        next.uiRefreshMs = static_cast<uint32_t>(std::clamp(values.value("uiRefreshMs").toInt(), 33, 5000));
+    }
+    if (values.contains("graphRefreshMs")) {
+        next.graphRefreshMs = static_cast<uint32_t>(std::clamp(values.value("graphRefreshMs").toInt(), 16, 2000));
+    }
+
+    const std::string writablePath = mdaq::ConfigLoader::resolveWritableConfigPath(configPath_);
+    if (mdaq::ConfigLoader::saveConfig(writablePath, next)) {
+        configPath_ = writablePath;
+        appendLogLine(QString("Saved config to %1").arg(QString::fromStdString(configPath_)));
+    } else {
+        appendLogLine(QString("WARNING: Could not write config file %1").arg(QString::fromStdString(writablePath)));
+    }
+
+    const bool ok = engine_.reconfigure(next, true);
+    if (ok) {
+        startupError_.clear();
+        appendLogLine(QString("Rebound transport: %1").arg(QString::fromStdString(engine_.activeTransportLabel())));
+        if (!engine_.startupWarningMessage().empty()) {
+            appendLogLine(QString("WARNING: %1").arg(QString::fromStdString(engine_.startupWarningMessage())));
+        }
+    } else {
+        startupError_ = engine_.startupWarningMessage().empty()
+            ? QString("Failed to start transport (%1)").arg(QString::fromStdString(engine_.activeTransportLabel()))
+            : QString::fromStdString(engine_.startupWarningMessage());
+        appendLogLine(QString("ERROR: %1").arg(startupError_));
+    }
+
+    updateTimerInterval();
+    lastRegistryRevision_ = UINT64_MAX;
+    emit configChanged();
+    refreshFromEngine();
+    return ok;
 }
 
 void DashboardController::clearPacketCapture() {
@@ -140,7 +252,7 @@ void DashboardController::refreshFromEngine() {
         );
         pushDataToPlots();
         if (selectionChanged) emit selectionUpdated();
-    } else if (activeTab_ == 2) {
+    } else if (activeTab_ == 2 || activeTab_ == 5) {
         cachedStats_ = engine_.registry().computeAggregateStats();
     } else if (activeTab_ == 3) {
         cachedStats_ = engine_.registry().computeAggregateStats();
