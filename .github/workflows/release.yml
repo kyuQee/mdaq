@@ -1,0 +1,172 @@
+name: Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+      - '!*-rolling.*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Resolve release & tag metadata
+    runs-on: ubuntu-latest
+    outputs:
+      is_rolling: ${{ steps.meta.outputs.is_rolling }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      immutable_tag: ${{ steps.meta.outputs.immutable_tag }}
+      version_string: ${{ steps.meta.outputs.version_string }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: meta
+        run: |
+          BASE_VER="$(sed -nE 's/^project\(mdaq VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' CMakeLists.txt | head -n1)"
+          [[ -n "$BASE_VER" ]] || BASE_VER="0.0.0"
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          UTC_DATE="$(date -u +%Y%m%d)"
+
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            IS_ROLLING="false"
+            RELEASE_TAG="${GITHUB_REF_NAME}"
+            IMMUTABLE_TAG="${GITHUB_REF_NAME}"
+            VERSION_STRING="${GITHUB_REF_NAME#v}"
+          elif [[ "${GITHUB_REF}" == "refs/heads/main" ]]; then
+            IS_ROLLING="true"
+            RELEASE_TAG="rolling"
+            IMMUTABLE_TAG="v${BASE_VER}-rolling.${UTC_DATE}.${SHORT_SHA}"
+            VERSION_STRING="${BASE_VER}-rolling.${UTC_DATE}.${SHORT_SHA}"
+          else
+            echo "Error: release workflow only runs on refs/heads/main or refs/tags/v* (got ${GITHUB_REF})" >&2
+            exit 1
+          fi
+
+          {
+            echo "is_rolling=${IS_ROLLING}"
+            echo "release_tag=${RELEASE_TAG}"
+            echo "immutable_tag=${IMMUTABLE_TAG}"
+            echo "version_string=${VERSION_STRING}"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    uses: ./.github/workflows/build.yml
+    with:
+      version_string: ${{ needs.prepare.outputs.version_string }}
+      upload_retention_days: 7
+
+  publish:
+    name: Tag & Publish GitHub Release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        run: |
+          cd release-assets
+          sha256sum mdaq-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create & push git tags
+        if: needs.prepare.outputs.is_rolling == 'true'
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          IMMUTABLE_TAG="${{ needs.prepare.outputs.immutable_tag }}"
+          if ! git rev-parse -q --verify "refs/tags/${IMMUTABLE_TAG}" >/dev/null; then
+            git tag -a "${IMMUTABLE_TAG}" -m "Rolling release ${IMMUTABLE_TAG}" "${GITHUB_SHA}"
+            git push origin "refs/tags/${IMMUTABLE_TAG}"
+          fi
+
+          git tag -fa rolling -m "Latest rolling release (${IMMUTABLE_TAG})" "${GITHUB_SHA}"
+          git push --force origin "refs/tags/rolling"
+
+      - name: Build release notes
+        run: |
+          IMMUTABLE_TAG="${{ needs.prepare.outputs.immutable_tag }}"
+          IS_ROLLING="${{ needs.prepare.outputs.is_rolling }}"
+          if [[ "${IS_ROLLING}" == "true" ]]; then
+            PREV_TAG="$(git describe --tags --abbrev=0 --exclude='rolling' --exclude="${IMMUTABLE_TAG}" HEAD^ 2>/dev/null || true)"
+          else
+            PREV_TAG="$(git describe --tags --abbrev=0 --exclude='rolling' --exclude='*-rolling.*' HEAD^ 2>/dev/null || true)"
+          fi
+
+          {
+            echo "Build tag: \`${IMMUTABLE_TAG}\`"
+            echo "Commit: \`${GITHUB_SHA}\`"
+            echo "Built (UTC): $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+            echo ""
+            echo "### Downloads"
+            echo "- \`mdaq-windows-x64.msi\` — Windows x64 installer (CLI + Qt6 GUI, Start Menu/Desktop shortcuts, adds \`mdaq\` to PATH; unsigned)"
+            echo "- \`mdaq-windows-x64.zip\` — Windows x64 portable CLI + Qt6 GUI (bundled Qt + MSVC CRT)"
+            echo "- \`mdaq-windows-cli-x64.zip\` — Windows x64 standalone CLI (static CRT, no Qt)"
+            echo "- \`mdaq-linux-x64.tar.gz\` — Linux CLI + Qt6 GUI"
+            echo "- \`mdaq-linux-cli-x64.tar.gz\` — Linux standalone CLI (no Qt)"
+            echo "- \`SHA256SUMS.txt\` — SHA-256 checksums"
+            echo ""
+            echo "### Platform Notes"
+            echo "- **Linux:** For \`AF_PACKET\` kernel bypass, run \`sudo setcap cap_net_raw+ep ./mdaq_gui ./mdaq\`."
+            echo "- **Windows:** Packaged with \`capture_mode=udp_socket\` (\`AF_PACKET\` is Linux-only). Because the MSI is unsigned, SmartScreen may require **More info -> Run anyway**."
+            echo ""
+            echo "### Changes"
+            if [[ -n "${PREV_TAG}" ]]; then
+              echo "Changes since \`${PREV_TAG}\`:"
+              echo ""
+              git log --no-merges --pretty=format:'- %s (%h)' "${PREV_TAG}..HEAD"
+            else
+              git log -n 20 --no-merges --pretty=format:'- %s (%h)'
+            fi
+            echo ""
+          } > notes.md
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          RELEASE_TAG="${{ needs.prepare.outputs.release_tag }}"
+          IMMUTABLE_TAG="${{ needs.prepare.outputs.immutable_tag }}"
+          IS_ROLLING="${{ needs.prepare.outputs.is_rolling }}"
+
+          if [[ "${IS_ROLLING}" == "true" ]]; then
+            TITLE="Rolling Release (${IMMUTABLE_TAG})"
+          else
+            TITLE="mdaq ${RELEASE_TAG}"
+          fi
+
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" release-assets/* --clobber
+            if [[ "${IS_ROLLING}" == "true" ]]; then
+              gh release edit "${RELEASE_TAG}" --target "${GITHUB_SHA}" --title "${TITLE}" --notes-file notes.md --prerelease
+            else
+              gh release edit "${RELEASE_TAG}" --target "${GITHUB_SHA}" --title "${TITLE}" --notes-file notes.md --prerelease=false --latest
+            fi
+          else
+            if [[ "${IS_ROLLING}" == "true" ]]; then
+              gh release create "${RELEASE_TAG}" release-assets/* --target "${GITHUB_SHA}" --title "${TITLE}" --notes-file notes.md --prerelease --latest=false
+            else
+              gh release create "${RELEASE_TAG}" release-assets/* --target "${GITHUB_SHA}" --title "${TITLE}" --notes-file notes.md --latest
+            fi
+          fi

@@ -1,0 +1,35 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches-ignore:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Compute build version
+    runs-on: ubuntu-latest
+    outputs:
+      version_string: ${{ steps.meta.outputs.version_string }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        run: |
+          BASE_VER="$(sed -nE 's/^project\(mdaq VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' CMakeLists.txt | head -n1)"
+          [[ -n "$BASE_VER" ]] || BASE_VER="0.0.0"
+          SHORT_SHA="$(git rev-parse --short=7 HEAD)"
+          echo "version_string=${BASE_VER}-ci.${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    uses: ./.github/workflows/build.yml
+    with:
+      version_string: ${{ needs.prepare.outputs.version_string }}
+      upload_retention_days: 3

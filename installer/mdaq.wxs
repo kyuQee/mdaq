@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="mdaq"
+           Manufacturer="kyuQee"
+           Version="$(var.MsiVersion)"
+           UpgradeCode="9F3E7A21-4B68-4D92-A1C5-72F0E8D4B613"
+           Scope="perMachine"
+           InstallerVersion="500"
+           Compressed="yes">
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of mdaq is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="mdaq" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppMenuFolder" Name="mdaq" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <ComponentGroup Id="IntegrationComponents">
+      <Component Id="PathEnvComponent" Directory="INSTALLFOLDER" Guid="C4A2F913-7E51-4B8A-9D02-3A61E84C5F70">
+        <RegistryValue Root="HKLM"
+                       Key="Software\kyuQee\mdaq"
+                       Name="PathAdded"
+                       Type="integer"
+                       Value="1"
+                       KeyPath="yes" />
+        <Environment Id="MdaqPathEnv"
+                     Name="PATH"
+                     Value="[INSTALLFOLDER]"
+                     Permanent="no"
+                     Part="last"
+                     Action="set"
+                     System="yes" />
+      </Component>
+
+      <Component Id="MdaqGuiExeComponent" Directory="INSTALLFOLDER" Guid="E71B4C09-2D8A-45F3-B6E1-95A0C3D82F44">
+        <File Id="MdaqGuiExeFile" Source="$(var.StageDir)\mdaq_gui.exe" KeyPath="yes">
+          <Shortcut Id="MdaqGuiStartMenu"
+                    Directory="AppMenuFolder"
+                    Name="mdaq"
+                    Description="mdaq Ethernet DAQ Dashboard"
+                    WorkingDirectory="INSTALLFOLDER" />
+          <Shortcut Id="MdaqGuiDesktop"
+                    Directory="DesktopFolder"
+                    Name="mdaq"
+                    Description="mdaq Ethernet DAQ Dashboard"
+                    WorkingDirectory="INSTALLFOLDER" />
+        </File>
+        <RemoveFolder Id="RemoveAppMenuFolder" Directory="AppMenuFolder" On="uninstall" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="MainFeature" Title="mdaq" Level="1">
+      <ComponentGroupRef Id="HarvestedFiles" />
+      <ComponentGroupRef Id="IntegrationComponents" />
+    </Feature>
+  </Package>
+</Wix>

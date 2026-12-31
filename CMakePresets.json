@@ -1,0 +1,120 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 21,
+    "patch": 0
+  },
+  "configurePresets": [
+    {
+      "name": "linux-full",
+      "displayName": "Linux (CLI + Qt6 GUI - Debug)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-full",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "MDAQ_BUILD_CLI": "ON",
+        "MDAQ_BUILD_GUI": "ON"
+      }
+    },
+    {
+      "name": "linux-full-release",
+      "displayName": "Linux (CLI + Qt6 GUI - Release)",
+      "inherits": "linux-full",
+      "binaryDir": "${sourceDir}/build/linux-full-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "linux-cli-only",
+      "displayName": "Linux (CLI Only - No Qt - Debug)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-cli",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Linux"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "MDAQ_BUILD_CLI": "ON",
+        "MDAQ_BUILD_GUI": "OFF"
+      }
+    },
+    {
+      "name": "linux-cli-release",
+      "displayName": "Linux (CLI Only - No Qt - Release)",
+      "inherits": "linux-cli-only",
+      "binaryDir": "${sourceDir}/build/linux-cli-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "windows-full",
+      "displayName": "Windows (CLI + Qt6 GUI - Debug)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/windows-full",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "MDAQ_BUILD_CLI": "ON",
+        "MDAQ_BUILD_GUI": "ON"
+      }
+    },
+    {
+      "name": "windows-full-release",
+      "displayName": "Windows (CLI + Qt6 GUI - Release)",
+      "inherits": "windows-full",
+      "binaryDir": "${sourceDir}/build/windows-full-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    },
+    {
+      "name": "windows-cli-only",
+      "displayName": "Windows (CLI Only - No Qt - Debug)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/windows-cli",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "MDAQ_BUILD_CLI": "ON",
+        "MDAQ_BUILD_GUI": "OFF"
+      }
+    },
+    {
+      "name": "windows-cli-release",
+      "displayName": "Windows (CLI Only - No Qt - Release)",
+      "inherits": "windows-cli-only",
+      "binaryDir": "${sourceDir}/build/windows-cli-release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "linux-full",           "configurePreset": "linux-full" },
+    { "name": "linux-full-release",   "configurePreset": "linux-full-release" },
+    { "name": "linux-cli-only",       "configurePreset": "linux-cli-only" },
+    { "name": "linux-cli-release",    "configurePreset": "linux-cli-release" },
+    { "name": "windows-full",         "configurePreset": "windows-full" },
+    { "name": "windows-full-release", "configurePreset": "windows-full-release" },
+    { "name": "windows-cli-only",     "configurePreset": "windows-cli-only" },
+    { "name": "windows-cli-release",  "configurePreset": "windows-cli-release" }
+  ]
+}

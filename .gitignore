@@ -1,0 +1,46 @@
+# Build & packaging outputs
+build/
+out/
+dist/
+stage/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+compile_commands.json
+CMakeUserPresets.json
+
+# Binaries & debug symbols
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.dylib
+*.dll
+*.exe
+*.pdb
+*.ilk
+*.exp
+
+# Runtime state, logs & local backups
+daq_registry.dat
+backup.*/
+*.bak
+*.log
+optimize_mdaq.zsh
+
+# Tooling / IDE / OS
+.cache/
+.vscode/
+.idea/
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
+
+# Local snapshots & helper scripts
+snapshot_*.txt
+update.zsh
+fix_all.zsh
+add_msi_and_fixes.zsh
+snapshot.zsh
