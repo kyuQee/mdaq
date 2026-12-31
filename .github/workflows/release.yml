@@ -128,7 +128,7 @@ jobs:
             echo "- \`SHA256SUMS.txt\` — SHA-256 checksums"
             echo ""
             echo "### Platform Notes"
-            echo "- **Linux:** For \`AF_PACKET\` kernel bypass, run \`sudo setcap cap_net_raw+ep ./mdaq_gui ./mdaq\`."
+            echo "- **Linux:** \`mdaq-linux-x64.tar.gz\` bundles Qt 6.8 (standalone — no system Qt6 needed). For \`AF_PACKET\` kernel bypass without root, run \`sudo setcap cap_net_raw+ep ./mdaq\` on the CLI binary (Linux blocks \`\$ORIGIN\` RPATH on \`setcap\` binaries, so build \`mdaq_gui\` from source against system Qt if you need \`setcap\` on the GUI)."
             echo "- **Windows:** Packaged with \`capture_mode=udp_socket\` (\`AF_PACKET\` is Linux-only). Because the MSI is unsigned, SmartScreen may require **More info -> Run anyway**."
             echo ""
             echo "### Changes"

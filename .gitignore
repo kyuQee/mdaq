@@ -44,3 +44,4 @@ update.zsh
 fix_all.zsh
 add_msi_and_fixes.zsh
 snapshot.zsh
+make_linux_standalone.zsh

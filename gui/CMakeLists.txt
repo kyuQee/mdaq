@@ -41,6 +41,10 @@ target_link_libraries(mdaq_gui PRIVATE
     Qt6::QuickControls2
 )
 
+if(UNIX AND NOT APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(mdaq_gui PRIVATE -fPIC)
+endif()
+
 if(WIN32)
     set_target_properties(mdaq_gui PROPERTIES WIN32_EXECUTABLE TRUE)
 endif()

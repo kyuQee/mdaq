@@ -39,6 +39,7 @@ jobs:
         run: |
           ./build/linux-cli-release/bin/mdaq --version
           ./build/linux-cli-release/bin/mdaq --help
+          ldd ./build/linux-cli-release/bin/mdaq
           python3 -m py_compile tools/sim_daq.py
 
       - name: Package
@@ -60,45 +61,210 @@ jobs:
           retention-days: ${{ inputs.upload_retention_days }}
 
   linux-full:
-    name: Linux Full CLI + Qt6 GUI (x64)
+    name: Linux Full CLI + Standalone Qt6 GUI (x64)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install build & Qt6 dependencies
+      - name: Install build & Qt runtime dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cmake ninja-build python3 \
-            libgl1-mesa-dev libxkbcommon-dev \
-            qt6-base-dev qt6-declarative-dev
+            cmake ninja-build python3 patchelf \
+            libgl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-0 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 \
+            libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 \
+            libxcb-xfixes0 libxcb-glx0 libegl1 libfontconfig1 libdbus-1-3
+
+      - name: Install Qt6
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.*'
+          host: 'linux'
+          target: 'desktop'
+          cache: true
 
       - name: Configure
-        run: cmake --preset linux-full-release -DMDAQ_BUILD_VERSION="${{ inputs.version_string }}"
+        run: |
+          EXTRA=()
+          if [[ -n "${QT_ROOT_DIR:-}" ]]; then
+            EXTRA+=("-DCMAKE_PREFIX_PATH=${QT_ROOT_DIR}")
+          fi
+          cmake --preset linux-full-release -DMDAQ_BUILD_VERSION="${{ inputs.version_string }}" "${EXTRA[@]}"
 
       - name: Build
         run: cmake --build --preset linux-full-release
 
-      - name: Smoke test & verify shared libraries
-        run: |
-          ./build/linux-full-release/bin/mdaq --version
-          ./build/linux-full-release/bin/mdaq --help
-          test -x build/linux-full-release/bin/mdaq_gui
-          if ldd build/linux-full-release/bin/mdaq_gui | grep -q "not found"; then
-            ldd build/linux-full-release/bin/mdaq_gui
-            exit 1
-          fi
-
-      - name: Package
+      - name: Bundle standalone Qt6 runtime & package tarball
         run: |
           STAGE="stage/mdaq-linux-x64"
-          mkdir -p "${STAGE}/tools" dist
+          mkdir -p "${STAGE}/tools" "${STAGE}/lib" "${STAGE}/plugins" "${STAGE}/qml" dist
           cp build/linux-full-release/bin/mdaq build/linux-full-release/bin/mdaq_gui "${STAGE}/"
           cp mdaq.conf "${STAGE}/"
           cp tools/sim_daq.py "${STAGE}/tools/"
           if [[ -f README.md ]]; then cp README.md "${STAGE}/"; fi
           chmod +x "${STAGE}/mdaq" "${STAGE}/mdaq_gui" "${STAGE}/tools/sim_daq.py"
+
+          cat > "${STAGE}/qt.conf" <<'EOF'
+          [Paths]
+          Prefix = .
+          Libraries = lib
+          Plugins = plugins
+          Qml2Imports = qml
+          EOF
+
+          python3 - "${STAGE}" "${QT_ROOT_DIR}" <<'PY_EOF'
+          import os
+          import re
+          import shutil
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          stage = Path(sys.argv[1]).resolve()
+          qt_root = Path(sys.argv[2]).resolve()
+          qt_lib = qt_root / "lib"
+          stage_lib = stage / "lib"
+          stage_plugins = stage / "plugins"
+          stage_qml = stage / "qml"
+
+          if not qt_lib.is_dir():
+              raise SystemExit(f"QT_ROOT_DIR/lib not found: {qt_lib}")
+
+          # Copy runtime Qt plugins and QML modules needed by mdaq_gui
+          plugin_dirs = [
+              "platforms",
+              "xcbglintegrations",
+              "wayland-shell-integration",
+              "wayland-graphics-integration-client",
+              "wayland-decoration-client",
+              "imageformats",
+              "platforminputcontexts",
+              "iconengines",
+              "tls",
+          ]
+          for d in plugin_dirs:
+              src = qt_root / "plugins" / d
+              if src.is_dir():
+                  shutil.copytree(
+                      src,
+                      stage_plugins / d,
+                      dirs_exist_ok=True,
+                      ignore=shutil.ignore_patterns("*.debug"),
+                  )
+
+          for m in ("QtQml", "QtQuick", "QtCore"):
+              src = qt_root / "qml" / m
+              if src.is_dir():
+                  shutil.copytree(
+                      src,
+                      stage_qml / m,
+                      dirs_exist_ok=True,
+                      ignore=shutil.ignore_patterns("*.debug"),
+                  )
+
+          def is_elf(path: Path) -> bool:
+              if not path.is_file() or path.is_symlink():
+                  return False
+              try:
+                  with path.open("rb") as f:
+                      return f.read(4) == b"\x7fELF"
+              except OSError:
+                  return False
+
+          elf_targets = [stage / "mdaq_gui"]
+          for base in (stage_plugins, stage_qml):
+              for p in base.rglob("*"):
+                  if is_elf(p):
+                      elf_targets.append(p)
+
+          # Transitive ldd copy of all libs living inside QT_ROOT_DIR/lib (Qt6 + ICU)
+          ldd_env = dict(os.environ)
+          existing_ld = ldd_env.get("LD_LIBRARY_PATH", "")
+          ldd_env["LD_LIBRARY_PATH"] = f"{qt_lib}:{existing_ld}" if existing_ld else str(qt_lib)
+          line_re = re.compile(r"^\s*(\S+)\s*=>\s*(\S+)\s*\(")
+
+          queue = list(elf_targets)
+          seen_bins = set()
+          copied = 0
+          while queue:
+              binary = queue.pop(0)
+              if binary in seen_bins:
+                  continue
+              seen_bins.add(binary)
+              res = subprocess.run(["ldd", str(binary)], env=ldd_env, capture_output=True, text=True)
+              for line in res.stdout.splitlines():
+                  match = line_re.match(line)
+                  if not match:
+                      continue
+                  soname, resolved = match.group(1), match.group(2)
+                  raw_path = Path(resolved)
+                  real_path = raw_path.resolve()
+                  if qt_lib in raw_path.parents or qt_lib in real_path.parents:
+                      dst = stage_lib / soname
+                      if not dst.exists():
+                          shutil.copy2(real_path, dst)
+                          dst.chmod(0o755)
+                          copied += 1
+                          queue.append(dst)
+
+          print(f"Copied {copied} Qt/ICU shared libraries into {stage_lib}")
+
+          def patch_rpath(path: Path, rpath: str) -> None:
+              mode = path.stat().st_mode
+              if not (mode & 0o200):
+                  path.chmod(mode | 0o200)
+              subprocess.run(["patchelf", "--force-rpath", "--set-rpath", rpath, str(path)], check=True)
+
+          # Patch DT_RPATH so binaries find bundled libs without LD_LIBRARY_PATH
+          patch_rpath(stage / "mdaq_gui", "$ORIGIN/lib")
+          for lib_file in stage_lib.iterdir():
+              if is_elf(lib_file):
+                  patch_rpath(lib_file, "$ORIGIN")
+          for base in (stage_plugins, stage_qml):
+              for p in base.rglob("*"):
+                  if is_elf(p):
+                      rel = os.path.relpath(stage_lib, p.parent)
+                      patch_rpath(p, f"$ORIGIN/{rel}")
+
+          # Verify mdaq_gui resolves all Qt libs strictly from stage/lib
+          clean_env = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}
+          verify = subprocess.run(["ldd", str(stage / "mdaq_gui")], env=clean_env, capture_output=True, text=True, check=True)
+          print(verify.stdout)
+          if "not found" in verify.stdout:
+              raise SystemExit("ERROR: unresolved shared library in bundled mdaq_gui")
+          if str(qt_root) in verify.stdout:
+              raise SystemExit(f"ERROR: mdaq_gui still references build host {qt_root}")
+          if str(stage_lib) not in verify.stdout:
+              raise SystemExit("ERROR: mdaq_gui is not resolving Qt libs from bundled lib/")
+
+          xcb = stage_plugins / "platforms" / "libqxcb.so"
+          if xcb.is_file():
+              xcb_check = subprocess.run(["ldd", str(xcb)], env=clean_env, capture_output=True, text=True, check=True)
+              if "not found" in xcb_check.stdout or str(qt_root) in xcb_check.stdout:
+                  print(xcb_check.stdout)
+                  raise SystemExit("ERROR: unresolved or host-linked library in libqxcb.so")
+          PY_EOF
+
+          # Smoke test packaged CLI + headless GUI (loads bundled Qt + QML modules)
+          "./${STAGE}/mdaq" --version
+          "./${STAGE}/mdaq" --help
+          sed -i 's/^capture_mode=kernel_bypass$/capture_mode=udp_socket/' "${STAGE}/mdaq.conf"
+          rc=0
+          timeout 3 env -u LD_LIBRARY_PATH QT_QPA_PLATFORM=offscreen MDAQ_CONFIG="${STAGE}/mdaq.conf" "./${STAGE}/mdaq_gui" > /tmp/gui_smoke.log 2>&1 || rc=$?
+          cat /tmp/gui_smoke.log
+          if [[ "${rc}" -ne 124 ]]; then
+            echo "ERROR: bundled mdaq_gui exited early with code ${rc}"
+            exit 1
+          fi
+          if grep -iE 'error due to|symbol lookup error|undefined symbol|is not installed|module .* not found' /tmp/gui_smoke.log; then
+            echo "ERROR: QML/linker errors detected in smoke test"
+            exit 1
+          fi
+          # Restore default kernel_bypass config for Linux release tarball
+          cp mdaq.conf "${STAGE}/mdaq.conf"
+
           tar -C stage -czf dist/mdaq-linux-x64.tar.gz mdaq-linux-x64
 
       - name: Upload artifact
