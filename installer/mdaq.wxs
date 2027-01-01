@@ -8,8 +8,8 @@
            Scope="perMachine"
            InstallerVersion="500"
            Compressed="yes">
-    <MajorUpgrade AllowSameVersionUpgrades="yes"
-                  DowngradeErrorMessage="A newer version of mdaq is already installed." />
+    <MajorUpgrade AllowDowngrades="yes"
+                  Schedule="afterInstallValidate" />
     <MediaTemplate EmbedCab="yes" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
@@ -37,6 +37,15 @@
                      Part="last"
                      Action="set"
                      System="yes" />
+      </Component>
+
+      <!-- Preserve existing install-folder mdaq.conf across upgrades/reinstalls; user settings in %LOCALAPPDATA%\mdaq are never touched -->
+      <Component Id="MdaqConfigComponent"
+                 Directory="INSTALLFOLDER"
+                 Guid="6B8E2F41-9D30-4C17-A8E5-1F40C9B27D63"
+                 NeverOverwrite="yes"
+                 Permanent="yes">
+        <File Id="MdaqConfigFile" Source="$(var.StageDir)\mdaq.conf" KeyPath="yes" />
       </Component>
 
       <Component Id="MdaqGuiExeComponent" Directory="INSTALLFOLDER" Guid="E71B4C09-2D8A-45F3-B6E1-95A0C3D82F44">

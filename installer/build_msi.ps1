@@ -61,8 +61,8 @@ if ($allFiles.Count -eq 0) {
 
 foreach ($f in $allFiles) {
     $relPath = [System.IO.Path]::GetRelativePath($resolvedStage, $f.FullName).Replace('\', '/')
-    # mdaq_gui.exe is explicitly authored in mdaq.wxs so Start Menu / Desktop shortcuts bind to it cleanly
-    if ($relPath -ieq "mdaq_gui.exe") { continue }
+    # mdaq_gui.exe and mdaq.conf are explicitly authored in mdaq.wxs
+    if ($relPath -ieq "mdaq_gui.exe" -or $relPath -ieq "mdaq.conf") { continue }
 
     $parentRel = Split-Path -Parent $relPath
     if ($null -eq $parentRel) { $parentRel = "" }

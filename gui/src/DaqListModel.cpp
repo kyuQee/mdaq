@@ -133,7 +133,11 @@ void DaqListModel::applySnapshot(const std::vector<mdaq::DaqSummary>& snapshot, 
         const auto& record = snapshot[rowIndex];
         auto& row          = rows_[rowIndex];
         const int activeCh = static_cast<int>(record.activeChannelCount());
+        const bool identityChanged =
+            QString::fromStdString(record.ipAddress)  != row.ipAddress ||
+            QString::fromStdString(record.macAddress) != row.macAddress;
         const bool metricsChanged =
+            identityChanged ||
             record.totalPacketsReceived != row.packetsReceived ||
             record.grainsPerSecond      != row.grainsPerSecond ||
             record.sequenceErrorCount   != row.sequenceErrors ||
@@ -160,6 +164,7 @@ void DaqListModel::applySnapshot(const std::vector<mdaq::DaqSummary>& snapshot, 
             emit dataChanged(modelIndex, modelIndex);
         } else {
             static const QList<int> summaryRoles = {
+                IpAddressRole, MacAddressRole,
                 HealthStateRole, PacketsReceivedRole, GrainsPerSecondRole,
                 SequenceErrorsRole, ChecksumErrorsRole, ChannelCountRole,
                 HealthyChannelCountRole, UnknownChannelCountRole, DownChannelCountRole

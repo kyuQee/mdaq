@@ -316,10 +316,7 @@ jobs:
           Copy-Item "build/windows-cli-release/bin/mdaq.exe" "$stage/"
           Copy-Item "tools/sim_daq.py" "$stage/tools/"
           if (Test-Path "README.md") { Copy-Item "README.md" "$stage/" }
-          if (Test-Path "mdaq.conf") {
-            [string[]]$cfg = @(Get-Content "mdaq.conf") -replace '^(\s*capture_mode\s*=\s*)kernel_bypass\s*$', '${1}udp_socket'
-            [System.IO.File]::WriteAllLines((Join-Path (Resolve-Path $stage) "mdaq.conf"), $cfg, [System.Text.UTF8Encoding]::new($false))
-          }
+          if (Test-Path "mdaq.conf") { Copy-Item "mdaq.conf" "$stage/" }
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/mdaq-windows-cli-x64.zip" -Force
 
       - name: Upload artifact
@@ -381,10 +378,7 @@ jobs:
           Copy-Item "build/windows-full-release/bin/mdaq_gui.exe" "$stage/"
           Copy-Item "tools/sim_daq.py" "$stage/tools/"
           if (Test-Path "README.md") { Copy-Item "README.md" "$stage/" }
-          if (Test-Path "mdaq.conf") {
-            [string[]]$cfg = @(Get-Content "mdaq.conf") -replace '^(\s*capture_mode\s*=\s*)kernel_bypass\s*$', '${1}udp_socket'
-            [System.IO.File]::WriteAllLines((Join-Path (Resolve-Path $stage) "mdaq.conf"), $cfg, [System.Text.UTF8Encoding]::new($false))
-          }
+          if (Test-Path "mdaq.conf") { Copy-Item "mdaq.conf" "$stage/" }
 
           windeployqt.exe --release --no-translations --no-compiler-runtime --qmldir gui/qml "$stage/mdaq_gui.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

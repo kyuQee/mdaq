@@ -21,8 +21,13 @@ bool DaqEngine::start(bool enableLocalControlServer) {
     if (config_.persistRegistry) {
         registry_.loadFromDisk();
     }
-    usingKernelBypass_ = false;
+    usingKernelBypass_    = false;
+    passiveSnifferActive_ = false;
     startupWarningMessage_.clear();
+    {
+        std::lock_guard<std::mutex> lock(learnedLinkMutex_);
+        learnedLinkByIp_.clear();
+    }
 
     const uint32_t timeoutMs = std::clamp<uint32_t>(config_.socketTimeoutMs, 10, 5000);
 
@@ -33,16 +38,16 @@ bool DaqEngine::start(bool enableLocalControlServer) {
             udpSocket_.openUnbound();
             usingKernelBypass_    = true;
             activeTransportLabel_ = "RAW " + rawEthernetSocket_.boundInterfaceSummary() + ":" +
-                                    std::to_string(config_.udpListenPort) + " (kernel bypass)";
+                                    std::to_string(config_.udpListenPort) + " (L2 bypass)";
         } else {
 #ifdef _WIN32
             startupWarningMessage_ =
-                "Kernel bypass unavailable (" + bypassError +
-                ") - using kernel UDP socket (expected on Windows).";
+                "L2 raw capture unavailable (" + bypassError +
+                ") - fell back to UDP socket. Install Npcap (https://npcap.com) for L2 MAC capture/TX without ARP.";
 #else
             startupWarningMessage_ =
-                "Kernel bypass unavailable (" + bypassError +
-                ") - fell back to kernel UDP. Grant CAP_NET_RAW with: sudo setcap cap_net_raw+ep <binary>";
+                "L2 raw capture unavailable (" + bypassError +
+                ") - fell back to UDP socket. Grant CAP_NET_RAW with: sudo setcap cap_net_raw+ep <binary>";
 #endif
         }
     }
@@ -57,6 +62,16 @@ bool DaqEngine::start(bool enableLocalControlServer) {
         }
         udpSocket_.setReceiveTimeoutMs(timeoutMs);
         activeTransportLabel_ = "UDP " + config_.udpBindAddress + ":" + std::to_string(config_.udpListenPort);
+
+        // Even in udp_socket mode, passively sniff Ethernet headers if Npcap / AF_PACKET is available
+        if (config_.captureMode == CaptureMode::KernelUdpSocket) {
+            std::string snifferErr;
+            if (passiveMacSniffer_.openForUdpPort(config_.udpListenPort, config_.captureInterface, snifferErr)) {
+                passiveMacSniffer_.setReceiveTimeoutMs(timeoutMs);
+                passiveSnifferActive_ = true;
+                activeTransportLabel_ += " + L2 MAC";
+            }
+        }
     }
 
     bool controlServerBound = false;
@@ -73,7 +88,8 @@ bool DaqEngine::start(bool enableLocalControlServer) {
     running_.store(true);
     ethernetThread_    = std::thread(&DaqEngine::ethernetReceiveLoop, this);
     maintenanceThread_ = std::thread(&DaqEngine::maintenanceLoop, this);
-    if (controlServerBound) controlThread_ = std::thread(&DaqEngine::localControlLoop, this);
+    if (passiveSnifferActive_) passiveSnifferThread_ = std::thread(&DaqEngine::passiveMacSnifferLoop, this);
+    if (controlServerBound)    controlThread_        = std::thread(&DaqEngine::localControlLoop, this);
     return true;
 }
 
@@ -86,12 +102,15 @@ bool DaqEngine::reconfigure(const RuntimeConfig& newConfig, bool enableLocalCont
 
 void DaqEngine::stop() {
     if (!running_.exchange(false)) return;
-    if (ethernetThread_.joinable())    ethernetThread_.join();
-    if (maintenanceThread_.joinable()) maintenanceThread_.join();
-    if (controlThread_.joinable())     controlThread_.join();
+    if (ethernetThread_.joinable())       ethernetThread_.join();
+    if (passiveSnifferThread_.joinable()) passiveSnifferThread_.join();
+    if (maintenanceThread_.joinable())    maintenanceThread_.join();
+    if (controlThread_.joinable())        controlThread_.join();
     rawEthernetSocket_.closeSocket();
+    passiveMacSniffer_.closeSocket();
     udpSocket_.closeSocket();
     controlSocket_.closeSocket();
+    passiveSnifferActive_ = false;
     if (config_.persistRegistry) {
         registry_.saveToDisk();
     }
@@ -119,20 +138,59 @@ bool DaqEngine::transmitCommandToDaq(
     const std::vector<uint8_t>& packetBytes
 ) {
     const bool isLoopbackTarget = (record.ipAddress.rfind("127.", 0) == 0);
-    if (usingKernelBypass_ && !isLoopbackTarget && record.receiveInterfaceIndex > 0) {
-        if (rawEthernetSocket_.sendUdpFrame(
-                record.receiveInterfaceIndex,
-                record.macAddress,
-                record.ipAddress,
-                config_.udpListenPort,
-                targetPort,
-                packetBytes.data(),
-                packetBytes.size()
-            )) {
-            return true;
+    if (!isLoopbackTarget && record.receiveInterfaceIndex > 0 && record.macPacked != 0) {
+        if (usingKernelBypass_) {
+            if (rawEthernetSocket_.sendUdpFrame(
+                    record.receiveInterfaceIndex,
+                    record.macAddress,
+                    record.ipAddress,
+                    config_.udpListenPort,
+                    targetPort,
+                    packetBytes.data(),
+                    packetBytes.size()
+                )) {
+                return true;
+            }
+        } else if (passiveSnifferActive_) {
+            if (passiveMacSniffer_.sendUdpFrame(
+                    record.receiveInterfaceIndex,
+                    record.macAddress,
+                    record.ipAddress,
+                    config_.udpListenPort,
+                    targetPort,
+                    packetBytes.data(),
+                    packetBytes.size()
+                )) {
+                return true;
+            }
         }
     }
     return udpSocket_.sendDatagram(record.ipAddress, targetPort, packetBytes.data(), packetBytes.size());
+}
+
+void DaqEngine::passiveMacSnifferLoop() {
+    std::vector<RawUdpFrame> frameBatch(RawEthernetSocket::kMaxBatchSize);
+    while (running_.load()) {
+        const size_t count = passiveMacSniffer_.receiveUdpPayloadBatch(frameBatch.data(), frameBatch.size());
+        if (count == 0) continue;
+
+        for (size_t i = 0; i < count; ++i) {
+            const RawUdpFrame& f = frameBatch[i];
+            if (f.senderIpv4NetworkOrder == 0 || f.senderMacPacked == 0) continue;
+            bool changed = false;
+            {
+                std::lock_guard<std::mutex> lock(learnedLinkMutex_);
+                auto& entry = learnedLinkByIp_[f.senderIpv4NetworkOrder];
+                if (entry.first != f.senderMacPacked || entry.second != f.interfaceIndex) {
+                    entry   = { f.senderMacPacked, f.interfaceIndex };
+                    changed = true;
+                }
+            }
+            if (changed) {
+                registry_.updateLearnedLinkInfo(f.senderIpv4NetworkOrder, f.senderMacPacked, f.interfaceIndex);
+            }
+        }
+    }
 }
 
 void DaqEngine::ethernetReceiveLoop() {
@@ -152,21 +210,33 @@ void DaqEngine::ethernetReceiveLoop() {
         } else {
             ReceivedDatagram metadata;
             if (udpSocket_.receiveDatagram(frameBatch[0].payload.data(), frameBatch[0].payload.size(), metadata)) {
-                const int64_t nowMs = currentEpochMilliseconds();
-                const uint32_t ipv4 = parseIpv4ToNetworkOrder(metadata.senderIp);
-                uint64_t macPacked  = 0;
-                const auto cached   = arpMacCache.find(ipv4);
-                if (cached != arpMacCache.end() && (nowMs - cached->second.second) < 30000) {
-                    macPacked = cached->second.first;
-                } else {
-                    macPacked = parseMacToPacked(resolveMacAddressFromArpCache(metadata.senderIp));
-                    arpMacCache[ipv4] = { macPacked, nowMs };
+                const int64_t  nowMs  = currentEpochMilliseconds();
+                const uint32_t ipv4   = parseIpv4ToNetworkOrder(metadata.senderIp);
+                uint64_t macPacked    = 0;
+                uint32_t ifIndex      = 0;
+
+                if (passiveSnifferActive_) {
+                    std::lock_guard<std::mutex> lock(learnedLinkMutex_);
+                    if (const auto it = learnedLinkByIp_.find(ipv4); it != learnedLinkByIp_.end()) {
+                        macPacked = it->second.first;
+                        ifIndex   = it->second.second;
+                    }
+                }
+
+                if (macPacked == 0) {
+                    const auto cached = arpMacCache.find(ipv4);
+                    if (cached != arpMacCache.end() && (nowMs - cached->second.second) < 30000) {
+                        macPacked = cached->second.first;
+                    } else {
+                        macPacked = parseMacToPacked(resolveMacAddressFromArpCache(metadata.senderIp));
+                        arpMacCache[ipv4] = { macPacked, nowMs };
+                    }
                 }
 
                 frameBatch[0].senderIpv4NetworkOrder = ipv4;
                 frameBatch[0].senderMacPacked        = macPacked;
                 frameBatch[0].senderPort             = metadata.senderPort;
-                frameBatch[0].interfaceIndex         = 0;
+                frameBatch[0].interfaceIndex         = ifIndex;
                 frameBatch[0].payloadLength          = static_cast<uint16_t>(metadata.byteCount);
                 batchCount = 1;
             }

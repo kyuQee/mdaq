@@ -36,6 +36,8 @@ public:
         std::vector<uint32_t>& outTouchedSlots
     );
 
+    bool updateLearnedLinkInfo(uint32_t ipv4NetworkOrder, uint64_t macPacked, uint32_t interfaceIndex);
+
     std::vector<uint32_t> evictTimedOutDaqs();
     void updateRollingRates(double elapsedWindowSeconds);
     void syncToDiskIfDirty();

@@ -135,11 +135,7 @@ struct CapturedPacket {
 };
 
 struct RuntimeConfig {
-#ifdef _WIN32
-    CaptureMode captureMode          = CaptureMode::KernelUdpSocket;
-#else
     CaptureMode captureMode          = CaptureMode::KernelBypass;
-#endif
     std::string captureInterface     = "auto";
     std::string udpBindAddress       = "0.0.0.0";
     uint16_t    udpListenPort        = 5000;

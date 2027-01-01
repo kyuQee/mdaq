@@ -9,6 +9,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 
 namespace mdaq {
 
@@ -46,6 +47,7 @@ public:
 
 private:
     void     ethernetReceiveLoop();
+    void     passiveMacSnifferLoop();
     void     maintenanceLoop();
     void     localControlLoop();
     uint16_t nextTransmitSequenceForSlot(uint32_t slotId);
@@ -57,18 +59,23 @@ private:
     DaqRegistry          registry_;
     PacketCaptureRing    captureRing_;
     RawEthernetSocket    rawEthernetSocket_;
+    RawEthernetSocket    passiveMacSniffer_;
     UdpSocket            udpSocket_;
     UdpSocket            controlSocket_;
 
-    bool        usingKernelBypass_ = false;
+    bool        usingKernelBypass_    = false;
+    bool        passiveSnifferActive_ = false;
     std::string activeTransportLabel_;
     std::string startupWarningMessage_;
 
-    std::mutex                             transmitSequenceMutex_;
-    std::unordered_map<uint32_t, uint16_t> transmitSequenceBySlot_;
+    std::mutex                                               transmitSequenceMutex_;
+    std::unordered_map<uint32_t, uint16_t>                   transmitSequenceBySlot_;
+    mutable std::mutex                                       learnedLinkMutex_;
+    std::unordered_map<uint32_t, std::pair<uint64_t, uint32_t>> learnedLinkByIp_;
 
     std::atomic<bool> running_{false};
     std::thread       ethernetThread_;
+    std::thread       passiveSnifferThread_;
     std::thread       maintenanceThread_;
     std::thread       controlThread_;
 };

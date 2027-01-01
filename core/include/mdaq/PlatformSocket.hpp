@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -92,10 +93,14 @@ public:
     std::string boundInterfaceSummary() const { return boundInterfaceSummary_; }
 
 private:
-    intptr_t    socketHandle_;
-    uint16_t    targetUdpPort_ = 0;
-    std::string boundInterfaceSummary_;
-    std::vector<uint8_t> rawBatchBuffer_;
+    struct WinPcapState;
+
+    intptr_t                      socketHandle_;
+    uint16_t                      targetUdpPort_    = 0;
+    uint32_t                      receiveTimeoutMs_ = 100;
+    std::string                   boundInterfaceSummary_;
+    std::vector<uint8_t>          rawBatchBuffer_;
+    std::unique_ptr<WinPcapState> winPcap_;
 };
 
 std::string formatIpv4FromNetworkOrder(uint32_t ipv4NetworkOrder);

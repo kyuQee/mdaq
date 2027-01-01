@@ -321,7 +321,7 @@ Item {
                         spacing: 8
 
                         SectionLabel { text: "CAPTURE" }
-                        ConfigToggle { id: modeToggle;      label: "AF_PACKET bypass (Linux)" }
+                        ConfigToggle { id: modeToggle;      label: "L2 raw bypass (AF_PACKET / Npcap)" }
                         ConfigField  { id: ifaceField;      label: "Capture interface";       placeholder: "auto" }
                         ConfigField  { id: bindField;       label: "UDP bind address";        placeholder: "0.0.0.0" }
                         ConfigField  { id: listenPortField; label: "UDP listen port";         placeholder: "5000" }

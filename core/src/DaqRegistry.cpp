@@ -44,6 +44,45 @@ uint32_t DaqRegistry::findLowestAvailableSlotIdLocked() const {
     return 0;
 }
 
+bool DaqRegistry::updateLearnedLinkInfo(uint32_t ipv4NetworkOrder, uint64_t macPacked, uint32_t interfaceIndex) {
+    if (ipv4NetworkOrder == 0 || macPacked == 0) return false;
+    std::lock_guard<std::mutex> lock(registryMutex_);
+
+    const uint64_t macKey = buildIdentityKey(ipv4NetworkOrder, macPacked);
+    uint32_t targetSlot = 0;
+
+    if (const auto byMac = slotIdByIdentityKey_.find(macKey); byMac != slotIdByIdentityKey_.end()) {
+        targetSlot = byMac->second;
+    } else {
+        for (const auto& [slotId, rec] : recordsBySlotId_) {
+            if (rec.ipv4NetworkOrder == ipv4NetworkOrder && rec.macPacked == 0) {
+                targetSlot = slotId;
+                break;
+            }
+        }
+    }
+    if (targetSlot == 0) return false;
+
+    DaqRecord& daq = recordsBySlotId_[targetSlot];
+    bool changed = false;
+
+    if (daq.macPacked != macPacked) {
+        slotIdByIdentityKey_.erase(buildIdentityKey(daq.ipv4NetworkOrder, daq.macPacked));
+        daq.macPacked  = macPacked;
+        daq.macAddress = formatMacFromPacked(macPacked);
+        slotIdByIdentityKey_[macKey] = targetSlot;
+        dirtyOnDisk_ = true;
+        changed      = true;
+    }
+    if (interfaceIndex != 0 && daq.receiveInterfaceIndex != interfaceIndex) {
+        daq.receiveInterfaceIndex = interfaceIndex;
+        changed = true;
+    }
+
+    if (changed) revision_.fetch_add(1, std::memory_order_release);
+    return changed;
+}
+
 void DaqRegistry::ingestRawBatch(
     const RawUdpFrame*     frames,
     size_t                 frameCount,
@@ -76,10 +115,36 @@ void DaqRegistry::ingestRawBatch(
         const uint64_t identityKey = buildIdentityKey(frame.senderIpv4NetworkOrder, frame.senderMacPacked);
         uint32_t assignedSlotId    = 0;
 
-        const auto existingEntry = slotIdByIdentityKey_.find(identityKey);
-        if (existingEntry != slotIdByIdentityKey_.end()) {
-            assignedSlotId = existingEntry->second;
+        if (frame.senderMacPacked != 0) {
+            if (const auto existing = slotIdByIdentityKey_.find(identityKey); existing != slotIdByIdentityKey_.end()) {
+                assignedSlotId = existing->second;
+            } else {
+                // Upgrade an existing IP-only slot in-place once its Ethernet MAC is learned
+                for (const auto& [slotId, rec] : recordsBySlotId_) {
+                    if (rec.ipv4NetworkOrder == frame.senderIpv4NetworkOrder && rec.macPacked == 0) {
+                        assignedSlotId = slotId;
+                        slotIdByIdentityKey_.erase(buildIdentityKey(rec.ipv4NetworkOrder, 0));
+                        slotIdByIdentityKey_[identityKey] = assignedSlotId;
+                        break;
+                    }
+                }
+            }
         } else {
+            // In udp_socket mode without MAC, match any existing slot with this IP so its stored MAC is preserved
+            for (const auto& [slotId, rec] : recordsBySlotId_) {
+                if (rec.ipv4NetworkOrder == frame.senderIpv4NetworkOrder) {
+                    assignedSlotId = slotId;
+                    break;
+                }
+            }
+            if (assignedSlotId == 0) {
+                if (const auto existing = slotIdByIdentityKey_.find(identityKey); existing != slotIdByIdentityKey_.end()) {
+                    assignedSlotId = existing->second;
+                }
+            }
+        }
+
+        if (assignedSlotId == 0) {
             assignedSlotId = findLowestAvailableSlotIdLocked();
             if (assignedSlotId == 0) continue;
 
@@ -97,17 +162,24 @@ void DaqRegistry::ingestRawBatch(
         }
 
         DaqRecord& daq = recordsBySlotId_[assignedSlotId];
-        if (daq.ipv4NetworkOrder != frame.senderIpv4NetworkOrder || daq.macPacked != frame.senderMacPacked) {
+        if (daq.ipv4NetworkOrder != frame.senderIpv4NetworkOrder) {
             daq.ipv4NetworkOrder = frame.senderIpv4NetworkOrder;
-            daq.macPacked        = frame.senderMacPacked;
             daq.ipAddress        = formatIpv4FromNetworkOrder(frame.senderIpv4NetworkOrder);
-            daq.macAddress       = formatMacFromPacked(frame.senderMacPacked);
             dirtyOnDisk_         = true;
+        }
+        if (frame.senderMacPacked != 0 && daq.macPacked != frame.senderMacPacked) {
+            slotIdByIdentityKey_.erase(buildIdentityKey(daq.ipv4NetworkOrder, daq.macPacked));
+            daq.macPacked  = frame.senderMacPacked;
+            daq.macAddress = formatMacFromPacked(frame.senderMacPacked);
+            slotIdByIdentityKey_[buildIdentityKey(daq.ipv4NetworkOrder, daq.macPacked)] = assignedSlotId;
+            dirtyOnDisk_ = true;
         }
 
         const uint16_t sequenceNumber = readBigEndian16(frame.payload.data());
-        daq.sourcePort            = frame.senderPort;
-        daq.receiveInterfaceIndex = frame.interfaceIndex;
+        daq.sourcePort = frame.senderPort;
+        if (frame.interfaceIndex != 0) {
+            daq.receiveInterfaceIndex = frame.interfaceIndex;
+        }
         daq.lastSeenEpochMs       = nowMs;
         daq.totalPacketsReceived += 1;
 
@@ -150,7 +222,6 @@ void DaqRegistry::ingestRawBatch(
                 ChannelRecord& channel = daq.channels[grain.channelNumber];
                 channel.channelNumber = grain.channelNumber;
                 channel.seen          = true;
-                // Do not update telemetry data for channels marked DOWN
                 if (channel.status == ChannelStatus::Down) continue;
 
                 channel.latestCounterValue   = grain.counterValue;
